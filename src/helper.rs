@@ -27,14 +27,23 @@ impl ShellHelper {
 }
 
 fn command_names() -> Vec<String> {
-    let mut names: Vec<String> = BUILTINS.iter().map(|name| name.to_string()).collect();
+    let mut names = Vec::new();
+
+    for name in BUILTINS {
+        names.push(name.to_string());
+    }
 
     if let Ok(path) = env::var("PATH") {
         for dir in path.split(':') {
-            let Ok(entries) = fs::read_dir(dir) else {
-                continue;
+            let entries = match fs::read_dir(dir) {
+                Ok(entries) => entries,
+                Err(_) => continue,
             };
-            for entry in entries.flatten() {
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(_) => continue,
+                };
                 names.push(entry.file_name().to_string_lossy().to_string());
             }
         }
@@ -54,23 +63,24 @@ impl Completer for ShellHelper {
         pos: usize,
         ctx: &Context<'_>,
     ) -> rustyline::Result<(usize, Vec<Pair>)> {
-        let before_cursor = line.get(..pos).unwrap_or(line);
+        let before_cursor = &line[..pos];
+        let typed = before_cursor.trim_start();
 
-        if before_cursor.trim_start().contains(' ') {
+        if typed.contains(' ') {
             return self.files.complete(line, pos, ctx);
         }
 
-        let typed = before_cursor.trim_start();
         let start = before_cursor.len() - typed.len();
 
-        let candidates = command_names()
-            .into_iter()
-            .filter(|name| name.starts_with(typed))
-            .map(|name| Pair {
-                display: name.clone(),
-                replacement: name,
-            })
-            .collect();
+        let mut candidates = Vec::new();
+        for name in command_names() {
+            if name.starts_with(typed) {
+                candidates.push(Pair {
+                    display: name.clone(),
+                    replacement: name,
+                });
+            }
+        }
 
         Ok((start, candidates))
     }
@@ -82,23 +92,19 @@ fn paint(text: &str, color: &str) -> String {
 
 impl Highlighter for ShellHelper {
     fn highlight<'l>(&self, line: &'l str, _pos: usize) -> Cow<'l, str> {
+        let mut words = Vec::new();
         let mut command_seen = false;
 
-        let words: Vec<String> = line
-            .split(' ')
-            .map(|word| {
-                if word.is_empty() {
-                    String::new()
-                } else if !command_seen {
-                    command_seen = true;
-                    paint(word, GREEN)
-                } else if word == ">" || word == "2>" {
-                    paint(word, YELLOW)
-                } else {
-                    word.to_string()
-                }
-            })
-            .collect();
+        for word in line.split(' ') {
+            if !word.is_empty() && !command_seen {
+                command_seen = true;
+                words.push(paint(word, GREEN));
+            } else if word == ">" || word == "2>" {
+                words.push(paint(word, YELLOW));
+            } else {
+                words.push(word.to_string());
+            }
+        }
 
         Cow::Owned(words.join(" "))
     }

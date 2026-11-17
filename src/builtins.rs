@@ -61,7 +61,7 @@ fn list_dir(dir: &Path) -> io::Result<Vec<String>> {
         if name.starts_with('.') {
             continue;
         }
-        if entry.file_type()?.is_dir() {
+        if entry.path().is_dir() {
             name.push('/');
         }
         names.push(name);

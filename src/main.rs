@@ -1,11 +1,11 @@
 mod builtins;
 mod expand;
+mod external;
 mod helper;
 
 use std::env;
 use std::fs::File;
 use std::io::{self, Write};
-use std::process::Command;
 
 use rustyline::error::ReadlineError;
 use rustyline::history::DefaultHistory;
@@ -13,12 +13,8 @@ use rustyline::Editor;
 
 use builtins::{cd, ls};
 use expand::expand;
+use external::run_external;
 use helper::ShellHelper;
-
-enum Flow {
-    Continue,
-    Exit,
-}
 
 fn main() {
     let mut editor: Editor<ShellHelper, DefaultHistory> = match Editor::new() {
@@ -30,7 +26,10 @@ fn main() {
     };
     editor.set_helper(Some(ShellHelper::new()));
 
-    let history_path = env::var("HOME").ok().map(|home| format!("{home}/.rshell_history"));
+    let history_path = match env::var("HOME") {
+        Ok(home) => Some(format!("{home}/.rshell_history")),
+        Err(_) => None,
+    };
     if let Some(path) = &history_path {
         let _ = editor.load_history(path);
     }
@@ -52,8 +51,12 @@ fn main() {
             let _ = editor.add_history_entry(line.as_str());
         }
 
-        if let Flow::Exit = execute(&line) {
+        if line.split_whitespace().next() == Some("exit") {
             break;
+        }
+
+        if let Err(e) = execute(&line) {
+            eprintln!("{e}");
         }
     }
 
@@ -71,41 +74,24 @@ fn current_dir_name() -> String {
     }
 }
 
-fn execute(line: &str) -> Flow {
-    let words: Vec<String> = line.split_whitespace().flat_map(expand).collect();
-
-    let (words, redirects) = match parse_redirects(words) {
-        Ok(result) => result,
-        Err(e) => {
-            eprintln!("{e}");
-            return Flow::Continue;
-        }
-    };
-
-    let Some((cmd, args)) = words.split_first() else {
-        return Flow::Continue;
-    };
-
-    if cmd == "exit" {
-        return Flow::Exit;
+fn execute(line: &str) -> Result<(), String> {
+    let mut words = Vec::new();
+    for word in line.split_whitespace() {
+        words.extend(expand(word));
     }
 
-    let stdout_file = match create_file(redirects.stdout.as_deref()) {
-        Ok(file) => file,
-        Err(e) => {
-            eprintln!("{e}");
-            return Flow::Continue;
-        }
-    };
-    let stderr_file = match create_file(redirects.stderr.as_deref()) {
-        Ok(file) => file,
-        Err(e) => {
-            eprintln!("{e}");
-            return Flow::Continue;
-        }
-    };
+    let (words, redirects) = parse_redirects(words)?;
 
-    match cmd.as_str() {
+    if words.is_empty() {
+        return Ok(());
+    }
+    let cmd = words[0].as_str();
+    let args = &words[1..];
+
+    let stdout_file = create_file(&redirects.stdout)?;
+    let stderr_file = create_file(&redirects.stderr)?;
+
+    match cmd {
         "cd" => {
             let mut err = output_or(stderr_file, io::stderr());
             report_write_error(cmd, cd(args, &mut err));
@@ -118,7 +104,7 @@ fn execute(line: &str) -> Flow {
         _ => run_external(cmd, args, stdout_file, stderr_file),
     }
 
-    Flow::Continue
+    Ok(())
 }
 
 struct Redirects {
@@ -145,7 +131,7 @@ fn parse_redirects(words: Vec<String>) -> Result<(Vec<String>, Redirects), Strin
     Ok((command, redirects))
 }
 
-fn create_file(path: Option<&str>) -> Result<Option<File>, String> {
+fn create_file(path: &Option<String>) -> Result<Option<File>, String> {
     match path {
         Some(path) => match File::create(path) {
             Ok(file) => Ok(Some(file)),
@@ -165,27 +151,5 @@ fn output_or(file: Option<File>, default: impl Write + 'static) -> Box<dyn Write
 fn report_write_error(cmd: &str, result: io::Result<()>) {
     if let Err(e) = result {
         eprintln!("{cmd}: väljundi kirjutamine ebaõnnestus: {e}");
-    }
-}
-
-fn run_external(cmd: &str, args: &[String], stdout: Option<File>, stderr: Option<File>) {
-    let mut command = Command::new(cmd);
-    command.args(args);
-
-    if let Some(file) = stdout {
-        command.stdout(file);
-    }
-    if let Some(file) = stderr {
-        command.stderr(file);
-    }
-
-    match command.status() {
-        Ok(status) if !status.success() => match status.code() {
-            Some(code) => eprintln!("{cmd}: lõpetas koodiga {code}"),
-            None => eprintln!("{cmd}: katkestati signaaliga"),
-        },
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => eprintln!("{cmd}: käsku ei leitud"),
-        Err(e) => eprintln!("{cmd}: {e}"),
     }
 }
