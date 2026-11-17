@@ -343,9 +343,13 @@ fn expand_star(word: &str) -> Vec<String> {
 fn matches_pattern(pattern: &str, name: &str) -> bool {
     let parts: Vec<&str> = pattern.split('*').collect();
 
-    let [first, middle @ .., last] = parts.as_slice() else {
+    if parts.len() < 2 {
         return pattern == name;
-    };
+    }
+
+    let first = parts[0];
+    let last = parts[parts.len() - 1];
+    let middle = &parts[1..parts.len() - 1];
 
     let Some(mut rest) = name.strip_prefix(first) else {
         return false;
