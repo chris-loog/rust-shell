@@ -1,8 +1,10 @@
 mod builtins;
+mod chain;
 mod expand;
 mod external;
 mod helper;
 
+use std::collections::HashMap;
 use std::env;
 use std::fs::File;
 use std::io::{self, Write};
@@ -11,7 +13,8 @@ use rustyline::error::ReadlineError;
 use rustyline::history::DefaultHistory;
 use rustyline::Editor;
 
-use builtins::{cd, ls};
+use builtins::{alias, cd, ls, pwd, split_with_alias};
+use chain::{split_chain, Op};
 use expand::expand;
 use external::run_external;
 use helper::ShellHelper;
@@ -34,6 +37,8 @@ fn main() {
         let _ = editor.load_history(path);
     }
 
+    let mut aliases: HashMap<String, String> = HashMap::new();
+
     loop {
         let prompt = format!("{}> ", current_dir_name());
 
@@ -51,12 +56,9 @@ fn main() {
             let _ = editor.add_history_entry(line.as_str());
         }
 
-        if line.split_whitespace().next() == Some("exit") {
+        let exit_requested = run_line(&line, &mut aliases);
+        if exit_requested {
             break;
-        }
-
-        if let Err(e) = execute(&line) {
-            eprintln!("{e}");
         }
     }
 
@@ -74,16 +76,48 @@ fn current_dir_name() -> String {
     }
 }
 
-fn execute(line: &str) -> Result<(), String> {
+// Runs every command of a chain like "cd src && ls ; pwd".
+// Returns true when the user typed "exit".
+fn run_line(line: &str, aliases: &mut HashMap<String, String>) -> bool {
+    let mut last_success = true;
+
+    for (op, command) in split_chain(line) {
+        let should_run = match op {
+            Op::Always => true,
+            Op::And => last_success,
+            Op::Or => !last_success,
+        };
+        if !should_run {
+            continue;
+        }
+
+        if command.split_whitespace().next() == Some("exit") {
+            return true;
+        }
+
+        last_success = match execute(&command, aliases) {
+            Ok(success) => success,
+            Err(e) => {
+                eprintln!("{e}");
+                false
+            }
+        };
+    }
+
+    false
+}
+
+// Runs one command. Returns Ok(true) if it succeeded.
+fn execute(command: &str, aliases: &mut HashMap<String, String>) -> Result<bool, String> {
     let mut words = Vec::new();
-    for word in line.split_whitespace() {
-        words.extend(expand(word));
+    for word in split_with_alias(command, aliases) {
+        words.extend(expand(&word));
     }
 
     let (words, redirects) = parse_redirects(words)?;
 
     if words.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
     let cmd = words[0].as_str();
     let args = &words[1..];
@@ -91,20 +125,30 @@ fn execute(line: &str) -> Result<(), String> {
     let stdout_file = create_file(&redirects.stdout)?;
     let stderr_file = create_file(&redirects.stderr)?;
 
-    match cmd {
+    let result = match cmd {
         "cd" => {
             let mut err = output_or(stderr_file, io::stderr());
-            report_write_error(cmd, cd(args, &mut err));
+            cd(args, &mut err)
         }
         "ls" => {
             let mut out = output_or(stdout_file, io::stdout());
             let mut err = output_or(stderr_file, io::stderr());
-            report_write_error(cmd, ls(args, &mut out, &mut err));
+            ls(args, &mut out, &mut err)
         }
-        _ => run_external(cmd, args, stdout_file, stderr_file),
-    }
+        "pwd" => {
+            let mut out = output_or(stdout_file, io::stdout());
+            let mut err = output_or(stderr_file, io::stderr());
+            pwd(&mut out, &mut err)
+        }
+        "alias" => {
+            let mut out = output_or(stdout_file, io::stdout());
+            let mut err = output_or(stderr_file, io::stderr());
+            alias(args, aliases, &mut out, &mut err)
+        }
+        _ => return Ok(run_external(cmd, args, stdout_file, stderr_file)),
+    };
 
-    Ok(())
+    Ok(report_write_error(cmd, result))
 }
 
 struct Redirects {
@@ -148,8 +192,12 @@ fn output_or(file: Option<File>, default: impl Write + 'static) -> Box<dyn Write
     }
 }
 
-fn report_write_error(cmd: &str, result: io::Result<()>) {
-    if let Err(e) = result {
-        eprintln!("{cmd}: väljundi kirjutamine ebaõnnestus: {e}");
+fn report_write_error(cmd: &str, result: io::Result<bool>) -> bool {
+    match result {
+        Ok(success) => success,
+        Err(e) => {
+            eprintln!("{cmd}: väljundi kirjutamine ebaõnnestus: {e}");
+            false
+        }
     }
 }

@@ -99,6 +99,9 @@ impl Highlighter for ShellHelper {
             if !word.is_empty() && !command_seen {
                 command_seen = true;
                 words.push(paint(word, GREEN));
+            } else if word == ";" || word == "&&" || word == "||" {
+                command_seen = false;
+                words.push(paint(word, YELLOW));
             } else if word == ">" || word == "2>" {
                 words.push(paint(word, YELLOW));
             } else {
