@@ -1,29 +1,63 @@
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 
-pub fn expand(word: &str) -> Vec<String> {
-    let word = expand_tilde(word);
+use crate::parser::{Part, Word};
 
-    if word.contains('*') {
-        expand_star(&word)
+// Turns a parsed word into one or more strings:
+// variables are filled in, ~ and . are expanded, * matches file names.
+pub fn expand_word(word: &Word, variables: &HashMap<String, String>) -> Vec<String> {
+    let mut result = String::new();
+    let mut has_star = false;
+
+    for (i, part) in word.parts.iter().enumerate() {
+        match part {
+            Part::Text(text) => {
+                let text = if i == 0 {
+                    expand_start(text)
+                } else {
+                    text.clone()
+                };
+                if text.contains('*') {
+                    has_star = true;
+                }
+                result.push_str(&text);
+            }
+            Part::Quoted(text) => result.push_str(text),
+            Part::Var(name) => result.push_str(&variable_value(name, variables)),
+        }
+    }
+
+    if has_star {
+        expand_star(&result)
     } else {
-        vec![word]
+        vec![result]
     }
 }
 
-fn expand_tilde(word: &str) -> String {
-    let home = match env::var("HOME") {
-        Ok(home) => home,
-        Err(_) => return word.to_string(),
-    };
-
-    if word == "~" {
-        home
-    } else if let Some(rest) = word.strip_prefix("~/") {
-        format!("{home}/{rest}")
-    } else {
-        word.to_string()
+// Shell variables first, then environment variables like $HOME.
+fn variable_value(name: &str, variables: &HashMap<String, String>) -> String {
+    match variables.get(name) {
+        Some(value) => value.clone(),
+        None => env::var(name).unwrap_or_default(),
     }
+}
+
+// "~" -> $HOME, "~/x" -> $HOME/x, "." -> current dir, "./x" -> current dir/x
+fn expand_start(word: &str) -> String {
+    if word == "~" || word.starts_with("~/") {
+        if let Ok(home) = env::var("HOME") {
+            return format!("{home}{}", &word[1..]);
+        }
+    }
+
+    if word == "." || word.starts_with("./") {
+        if let Ok(dir) = env::current_dir() {
+            return format!("{}{}", dir.display(), &word[1..]);
+        }
+    }
+
+    word.to_string()
 }
 
 fn expand_star(word: &str) -> Vec<String> {

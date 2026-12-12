@@ -119,7 +119,6 @@ pub fn alias(
                 writeln!(err, "alias: nimi puudub")?;
                 return Ok(false);
             }
-            let value = value.trim_matches(['\'', '"']);
             aliases.insert(name.to_string(), value.to_string());
             Ok(true)
         }
@@ -134,20 +133,4 @@ pub fn alias(
             }
         },
     }
-}
-
-pub fn split_with_alias(command: &str, aliases: &HashMap<String, String>) -> Vec<String> {
-    let mut words: Vec<String> = command.split_whitespace().map(String::from).collect();
-
-    if words.is_empty() {
-        return words;
-    }
-
-    if let Some(value) = aliases.get(&words[0]) {
-        let mut replaced: Vec<String> = value.split_whitespace().map(String::from).collect();
-        replaced.extend(words.drain(1..));
-        words = replaced;
-    }
-
-    words
 }

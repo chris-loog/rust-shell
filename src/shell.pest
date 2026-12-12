@@ -1,0 +1,30 @@
+// Grammar of one input line, e.g.  X=5 ; echo "$X" | cat > out.txt && sleep 1 &
+
+WHITESPACE = _{ " " | "\t" }
+
+line      = { SOI ~ statement? ~ (separator ~ statement?)* ~ EOI }
+separator = { "&&" | "||" | ";" | "&" }
+statement = _{ assignment ~ &(separator | EOI) | pipeline }
+
+// X=5  (no spaces around =)
+assignment = ${ name ~ "=" ~ word? }
+name       = @{ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_")* }
+
+// ls | sort
+pipeline = { command ~ ("|" ~ command)* }
+command  = { (redirect | word)+ }
+
+// > file   or   2> file
+redirect  = { (stderr_to | stdout_to) ~ word }
+stderr_to = { "2>" }
+stdout_to = { ">" }
+
+// A word is glued together from parts: hello"$X"'!'
+word          = ${ (single_quoted | double_quoted | variable | text)+ }
+single_quoted = _{ "'" ~ quoted ~ "'" }
+quoted        = @{ (!"'" ~ ANY)* }
+double_quoted = _{ "\"" ~ (variable | dq_text)* ~ "\"" }
+dq_text       = @{ (!("\"" | "$") ~ ANY)+ }
+variable      = @{ "$" ~ name }
+text          = @{ (!special ~ ANY)+ }
+special       = _{ " " | "\t" | "'" | "\"" | "$" | ";" | "&" | "|" | ">" }
